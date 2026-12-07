@@ -342,7 +342,10 @@ jobs:
       # Collection only, so it belongs with the cheap checks rather than on the
       # huge-runner shard it used to delay.
       - name: "Validate component test shards"
-        run: "uv run invoke backend.validate-component-shards"
+        run: uv run invoke backend.validate-component-shards ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
+      - name: Validate hosted functional test shards
+        if: github.repository == 'AlexanderGrooff/infrahub'
+        run: uv run invoke backend.validate-functional-shards
 
   markdown-lint:
     if: |
@@ -616,12 +619,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard:
-          - "graphql"
-          - "core-diff"
-          - "core-schema"
-          - "resource-manager-git"
-          - "other"
+        shard: >-
+          ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
+          && '["graphql","graphql-queries-pools","core-diff","core-schema","core-schema-services","resource-manager-git","other"]'
+          || '["graphql","core-diff","core-schema","resource-manager-git","other"]') }}
     # The personal fork cannot access the upstream organization runner group.
     runs-on: &huge_runner >-
       ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
@@ -654,7 +655,9 @@ jobs:
       - name: Install dependencies
         run: "uv sync --all-groups"
       - name: "Component Tests (${{ matrix.shard }})"
-        run: "uv run invoke backend.test-component --shard ${{ matrix.shard }}"
+        run: >-
+          uv run invoke backend.test-component --shard "${{ matrix.shard }}"
+          ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
       - name: "Coveralls : Component Tests"
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         continue-on-error: true
@@ -684,7 +687,9 @@ jobs:
       matrix:
         # Shard contents live in INTEGRATION_TEST_SHARDS in tasks/backend.py; keep this
         # list in sync with it (the catch-all shard runs everything not named there).
-        shard: [a, b]
+        shard: >-
+          ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
+          && '["a","b","git-remote","schema-lifecycle","schema-migrations"]' || '["a","b"]') }}
     runs-on: *huge_runner
     timeout-minutes: 30
     env:
@@ -714,9 +719,11 @@ jobs:
         run: "uv sync --all-groups"
       - name: "Validate integration test shards"
         if: matrix.shard == 'b'
-        run: "uv run invoke backend.validate-integration-shards"
+        run: uv run invoke backend.validate-integration-shards ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
       - name: "Integration Tests (${{ matrix.shard }})"
-        run: "uv run invoke backend.test-integration --shard ${{ matrix.shard }}"
+        run: >-
+          uv run invoke backend.test-integration --shard "${{ matrix.shard }}"
+          ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
       - name: "Coveralls : Integration Tests"
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         continue-on-error: true
@@ -732,6 +739,11 @@ jobs:
       needs.huge-runner-gate.result == 'success' &&
       needs.files-changed.outputs.backend == 'true'
     needs: ["prepare-environment", "files-changed", "huge-runner-gate"]
+    name: ${{ matrix.shard == 'all' && 'backend-tests-functional' || format('backend-tests-functional ({0})', matrix.shard) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub' && '["schema","other"]' || '["all"]') }}
     runs-on: *huge_runner
     timeout-minutes: 30
     env:
@@ -760,14 +772,14 @@ jobs:
       - name: Install dependencies
         run: "uv sync --all-groups"
       - name: "Functional Tests"
-        run: "uv run invoke backend.test-functional"
+        run: uv run invoke backend.test-functional ${{ matrix.shard != 'all' && format('--shard {0}', matrix.shard) || '' }}
       - name: "Coveralls : Functional Tests"
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         continue-on-error: true
         env:
           COVERALLS_SERVICE_NUMBER: ${{ github.sha }}
         with:
-          flag-name: backend-functional
+          flag-name: ${{ matrix.shard == 'all' && 'backend-functional' || format('backend-functional-{0}', matrix.shard) }}
           parallel: true
 
   backend-docker-integration:
