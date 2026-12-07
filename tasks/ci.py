@@ -12,6 +12,10 @@ from .utils import REPO_BASE
 
 CI_WORKFLOW = Path(".github/workflows/ci.yml")
 HUGE_RUNNER_GROUP = "huge-runners"
+FORK_AWARE_HUGE_RUNNER = (
+    "${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub' "
+    """&& '{"labels":"ubuntu-24.04"}' || '{"group":"huge-runners"}') }}"""
+)
 GATE_JOB = "huge-runner-gate"
 REPORTER_JOBS: frozenset[str] = frozenset({"coverall-report"})
 """Jobs that aggregate huge-runner results: they run after the huge-runner jobs, so they cannot feed the gate."""
@@ -48,6 +52,8 @@ def _load_yaml(path: Path) -> dict[str, Any]:
 
 def _runner_groups(job: dict[str, Any], repo_root: Path) -> frozenset[str]:
     runs_on = job.get("runs-on")
+    if runs_on == FORK_AWARE_HUGE_RUNNER:
+        return frozenset({HUGE_RUNNER_GROUP})
     if isinstance(runs_on, dict) and "group" in runs_on:
         return frozenset({str(runs_on["group"])})
     uses = job.get("uses")
