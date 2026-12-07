@@ -45,8 +45,9 @@ jobs:
             postgres_image: "postgres:18-alpine"
             postgres_datadir: "/var/lib/postgresql/18/data"
     name: ${{ matrix.name }}
-    runs-on:
-      group: huge-runners
+    runs-on: >-
+      ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
+      && '{"labels":"ubuntu-24.04"}' || '{"group":"huge-runners"}') }}
     timeout-minutes: 120
     needs: prepare-environment
     env:
@@ -69,9 +70,14 @@ jobs:
       - name: Install dependencies
         run: "uv sync --all-groups"
       - name: "Set environment variables"
+        env:
+          CI_RUNNER_ID: &runner_id ${{ github.repository == 'AlexanderGrooff/infrahub' && github.run_id || runner.name }}
+          SOURCE_VERSION: ${{ matrix.source_version }}
         run: |
-          echo INFRAHUB_BUILD_NAME=infrahub-${{ runner.name }} >> $GITHUB_ENV
-          echo INFRAHUB_IMAGE_VER=${{ matrix.source_version }} >> $GITHUB_ENV
+          {
+            echo "INFRAHUB_BUILD_NAME=infrahub-$CI_RUNNER_ID"
+            echo "INFRAHUB_IMAGE_VER=$SOURCE_VERSION"
+          } >> "$GITHUB_ENV"
       - name: "Clear docker environment"
         run: docker compose -p $INFRAHUB_BUILD_NAME down -v --remove-orphans --rmi local
       - name: "Store start time"
@@ -147,8 +153,9 @@ jobs:
 
       # Build the local version and run the migrations
       - name: "Set environment variables"
-        run: |
-          echo INFRAHUB_IMAGE_VER=local-${{ runner.name }}-${{ github.sha }} >> $GITHUB_ENV
+        env:
+          CI_RUNNER_ID: *runner_id
+        run: echo "INFRAHUB_IMAGE_VER=local-$CI_RUNNER_ID-$GITHUB_SHA" >> "$GITHUB_ENV"
 
       - name: Build Demo
         run: uv run invoke dev.build

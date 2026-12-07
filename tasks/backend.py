@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -54,36 +55,42 @@ COMPONENT_TEST_SHARDS: dict[str, list[str]] = {
     "resource-manager-git": ["core/resource_manager", "graphql/resource_manager", "git"],
 }
 COMPONENT_TEST_CATCHALL_SHARD = "other"
+HOSTED_COMPONENT_SCHEMA_SERVICES = ["api", "computed_attribute", "core/schema_manager", "core/merge"]
+HOSTED_COMPONENT_TEST_SHARDS = {
+    **COMPONENT_TEST_SHARDS,
+    "graphql": ["graphql"],
+    "graphql-queries-pools": ["graphql/queries", "pools"],
+    "core-schema": [
+        path for path in COMPONENT_TEST_SHARDS["core-schema"] if path not in HOSTED_COMPONENT_SCHEMA_SERVICES
+    ],
+    "core-schema-services": HOSTED_COMPONENT_SCHEMA_SERVICES,
+    "core-regeneration": ["core", "proposed_change"],
+}
 
 
-def _component_shard_targets(shard: str) -> str:
-    """Build the pytest path arguments for a component test shard.
+def _test_shard_targets(directory: str, shard: str, named_shards: dict[str, list[str]], catchall: str) -> str:
+    """Build pytest targets without collecting test paths owned by another shard.
 
     The catch-all shard must be expressed with --ignore flags only: pytest drops an
     explicit child path when an ancestor path is also passed positionally. A named shard
     ignores the paths that other shards own inside its own paths, so those tests run once.
 
     Raises:
-        ValueError: If the shard name is unknown.
+        ValueError: If the requested shard name is unknown.
 
     """
-    if shard == COMPONENT_TEST_CATCHALL_SHARD:
-        ignored = [path for paths in COMPONENT_TEST_SHARDS.values() for path in paths]
-        ignore_args = " ".join(f"--ignore={COMPONENT_TEST_DIRECTORY}/{path}" for path in ignored)
-        return f"{COMPONENT_TEST_DIRECTORY} {ignore_args}"
-    if shard not in COMPONENT_TEST_SHARDS:
-        valid_shards = ", ".join([*COMPONENT_TEST_SHARDS, COMPONENT_TEST_CATCHALL_SHARD])
-        raise ValueError(f"Unknown component test shard '{shard}', expected one of: {valid_shards}")
-    paths = COMPONENT_TEST_SHARDS[shard]
-    owned_elsewhere = [
-        other_path
-        for other_shard, other_paths in COMPONENT_TEST_SHARDS.items()
-        if other_shard != shard
-        for other_path in other_paths
-        if any(other_path.startswith(f"{path}/") for path in paths)
+    if shard != catchall and shard not in named_shards:
+        valid_shards = ", ".join([*named_shards, catchall])
+        raise ValueError(f"Unknown test shard '{shard}' in {directory}, expected one of: {valid_shards}")
+    paths = [] if shard == catchall else named_shards[shard]
+    targets = [f"{directory}/{path}" for path in paths] if paths else [directory]
+    ignore_args = [
+        f"--ignore={directory}/{path}"
+        for name, other_paths in named_shards.items()
+        if name != shard
+        for path in other_paths
+        if shard == catchall or any(path.startswith(f"{parent}/") for parent in paths)
     ]
-    targets = [f"{COMPONENT_TEST_DIRECTORY}/{path}" for path in paths]
-    ignore_args = [f"--ignore={COMPONENT_TEST_DIRECTORY}/{path}" for path in owned_elsewhere]
     return " ".join([*targets, *ignore_args])
 
 
@@ -103,26 +110,22 @@ INTEGRATION_TEST_SHARDS: dict[str, list[str]] = {
     "a": ["git", "schema_lifecycle/test_generic_migrations.py"],
 }
 INTEGRATION_TEST_CATCHALL_SHARD = "b"
-
-
-def _integration_shard_targets(shard: str) -> str:
-    """Build the pytest path arguments for an integration test shard.
-
-    The catch-all shard must be expressed with --ignore flags only: pytest drops an
-    explicit child path when an ancestor path is also passed positionally.
-
-    Raises:
-        ValueError: If the shard name is unknown.
-
-    """
-    if shard == INTEGRATION_TEST_CATCHALL_SHARD:
-        ignored = [path for paths in INTEGRATION_TEST_SHARDS.values() for path in paths]
-        ignore_args = " ".join(f"--ignore={INTEGRATION_TEST_DIRECTORY}/{path}" for path in ignored)
-        return f"{INTEGRATION_TEST_DIRECTORY} {ignore_args}"
-    if shard not in INTEGRATION_TEST_SHARDS:
-        valid_shards = ", ".join([*INTEGRATION_TEST_SHARDS, INTEGRATION_TEST_CATCHALL_SHARD])
-        raise ValueError(f"Unknown integration test shard '{shard}', expected one of: {valid_shards}")
-    return " ".join(f"{INTEGRATION_TEST_DIRECTORY}/{path}" for path in INTEGRATION_TEST_SHARDS[shard])
+HOSTED_INTEGRATION_TEST_SHARDS = {
+    **INTEGRATION_TEST_SHARDS,
+    "git-remote": ["git/test_git_live_remote.py"],
+    "schema-lifecycle": ["schema_lifecycle"],
+    "schema-migrations": [
+        "schema_lifecycle/test_number_pool_scope_migration.py",
+        "schema_lifecycle/test_number_pool_scope_schema.py",
+        "schema_lifecycle/test_schema_attribute_remove_add.py",
+        "schema_lifecycle/test_schema_validator_stored_data.py",
+    ],
+}
+FUNCTIONAL_TEST_DIRECTORY = f"{MAIN_DIRECTORY}/tests/functional"
+HOSTED_FUNCTIONAL_TEST_SHARDS = {
+    "schema": ["api", "computed_attributes", "ipam", "pools", "schemas", "templates"],
+}
+FUNCTIONAL_TEST_CATCHALL_SHARD = "other"
 
 
 # ----------------------------------------------------------------------------
@@ -195,9 +198,16 @@ def lint(context: Context) -> None:
 
 
 @task(optional=["database"])
-def test_component(context: Context, database: str = INFRAHUB_DATABASE, shard: str | None = None) -> Result | None:
+def test_component(
+    context: Context, database: str = INFRAHUB_DATABASE, shard: str | None = None, hosted: bool = False
+) -> Result | None:
     """Run backend component tests, optionally restricted to a single shard."""
-    targets = _component_shard_targets(shard) if shard else f"{MAIN_DIRECTORY}/tests/component"
+    shards = HOSTED_COMPONENT_TEST_SHARDS if hosted else COMPONENT_TEST_SHARDS
+    targets = (
+        _test_shard_targets(COMPONENT_TEST_DIRECTORY, shard, shards, COMPONENT_TEST_CATCHALL_SHARD)
+        if shard
+        else COMPONENT_TEST_DIRECTORY
+    )
     with context.cd(ESCAPED_REPO_PATH):
         exec_cmd = f"uv run pytest -n {NBR_WORKERS} -v --cov=infrahub --durations=20 {targets}"
         if database == "neo4j":
@@ -206,44 +216,43 @@ def test_component(context: Context, database: str = INFRAHUB_DATABASE, shard: s
         return execute_command(context=context, command=f"{exec_cmd}")
 
 
-@task
-def validate_component_shards(context: Context) -> None:
-    """Verify that the component test shards cover the full component test suite exactly once.
-
-    Raises:
-        RuntimeError: If test collection fails or the shards do not partition the full suite.
-
-    """
-
-    def collect(targets: str) -> list[str]:
+def _validate_test_shards(
+    context: Context, directory: str, named_shards: dict[str, list[str]], catchall: str, database_option: str = ""
+) -> None:
+    def collect(targets: str) -> Counter[str]:
         result = execute_command(
             context=context,
-            command=f"uv run pytest --collect-only -qq -p no:cacheprovider {targets}",
+            command=f"uv run pytest --collect-only -qq -p no:cacheprovider {database_option} {targets}",
             hide=True,
         )
         if result is None:
             raise RuntimeError(f"Failed to collect tests for: {targets}")
-        return [line for line in result.stdout.splitlines() if line.startswith(f"{COMPONENT_TEST_DIRECTORY}/")]
+        return Counter(line for line in result.stdout.splitlines() if line.startswith(f"{directory}/"))
 
     with context.cd(ESCAPED_REPO_PATH):
-        full_suite = sorted(collect(COMPONENT_TEST_DIRECTORY))
-        all_shards = [*COMPONENT_TEST_SHARDS, COMPONENT_TEST_CATCHALL_SHARD]
-        sharded = sorted(test for shard in all_shards for test in collect(_component_shard_targets(shard)))
+        full_suite = collect(directory)
+        all_shards = [*named_shards, catchall]
+        sharded: Counter[str] = Counter()
+        for shard in all_shards:
+            sharded.update(collect(_test_shard_targets(directory, shard, named_shards, catchall)))
 
-    if full_suite != sharded:
-        full_set = set(full_suite)
-        shard_set = set(sharded)
-        missing = sorted(full_set - shard_set)
-        duplicated = sorted({test for test in sharded if sharded.count(test) > 1} | (shard_set - full_set))
-        msg = f"Component test shards do not match the full suite ({len(sharded)} vs {len(full_suite)} tests)."
-        if missing:
-            msg += f"\nMissing from all shards ({len(missing)}): " + ", ".join(missing[:10])
-        if duplicated:
-            msg += f"\nCollected more than once ({len(duplicated)}): " + ", ".join(duplicated[:10])
-        raise RuntimeError(msg)
+    if not full_suite or full_suite != sharded:
+        missing = sorted(full_suite - sharded)
+        extra = sorted(sharded - full_suite)
+        raise RuntimeError(
+            f"{directory}: shards do not partition the full suite ({sharded.total()} vs {full_suite.total()} tests)."
+            f"\nMissing: {missing[:10]}\nExtra or repeated: {extra[:10]}"
+        )
 
-    print(
-        f" - [{NAMESPACE}] Component test shards are consistent ({len(full_suite)} tests across {len(all_shards)} shards)"
+    print(f" - [{NAMESPACE}] {directory}: {full_suite.total()} tests across {len(all_shards)} disjoint shards")
+
+
+@task
+def validate_component_shards(context: Context, hosted: bool = False) -> None:
+    """Check that every component test is collected by exactly one shard."""
+    shards = HOSTED_COMPONENT_TEST_SHARDS if hosted else COMPONENT_TEST_SHARDS
+    _validate_test_shards(
+        context, COMPONENT_TEST_DIRECTORY, shards, COMPONENT_TEST_CATCHALL_SHARD, "--neo4j" if hosted else ""
     )
 
 
@@ -269,9 +278,16 @@ def test_core(context: Context, database: str = INFRAHUB_DATABASE) -> Result | N
 
 
 @task(optional=["database"])
-def test_integration(context: Context, database: str = INFRAHUB_DATABASE, shard: str | None = None) -> Result | None:
+def test_integration(
+    context: Context, database: str = INFRAHUB_DATABASE, shard: str | None = None, hosted: bool = False
+) -> Result | None:
     """Run backend integration tests, optionally restricted to a single shard."""
-    targets = _integration_shard_targets(shard) if shard else INTEGRATION_TEST_DIRECTORY
+    shards = HOSTED_INTEGRATION_TEST_SHARDS if hosted else INTEGRATION_TEST_SHARDS
+    targets = (
+        _test_shard_targets(INTEGRATION_TEST_DIRECTORY, shard, shards, INTEGRATION_TEST_CATCHALL_SHARD)
+        if shard
+        else INTEGRATION_TEST_DIRECTORY
+    )
     with context.cd(ESCAPED_REPO_PATH):
         exec_cmd = f"uv run pytest -n {NBR_WORKERS} -v --cov=infrahub {targets}"
         if database == "neo4j":
@@ -281,55 +297,36 @@ def test_integration(context: Context, database: str = INFRAHUB_DATABASE, shard:
 
 
 @task
-def validate_integration_shards(context: Context) -> None:
-    """Verify that the integration test shards cover the full integration test suite exactly once.
-
-    Raises:
-        RuntimeError: If test collection fails or the shards do not partition the full suite.
-
-    """
-
-    def collect(targets: str) -> list[str]:
-        result = execute_command(
-            context=context,
-            command=f"uv run pytest --collect-only -qq -p no:cacheprovider --neo4j {targets}",
-            hide=True,
-        )
-        if result is None:
-            raise RuntimeError(f"Failed to collect tests for: {targets}")
-        return [line for line in result.stdout.splitlines() if line.startswith(f"{INTEGRATION_TEST_DIRECTORY}/")]
-
-    with context.cd(ESCAPED_REPO_PATH):
-        full_suite = sorted(collect(INTEGRATION_TEST_DIRECTORY))
-        all_shards = [*INTEGRATION_TEST_SHARDS, INTEGRATION_TEST_CATCHALL_SHARD]
-        sharded = sorted(test for shard in all_shards for test in collect(_integration_shard_targets(shard)))
-
-    if full_suite != sharded:
-        full_set = set(full_suite)
-        shard_set = set(sharded)
-        missing = sorted(full_set - shard_set)
-        duplicated = sorted({test for test in sharded if sharded.count(test) > 1} | (shard_set - full_set))
-        msg = f"Integration test shards do not match the full suite ({len(sharded)} vs {len(full_suite)} tests)."
-        if missing:
-            msg += f"\nMissing from all shards ({len(missing)}): " + ", ".join(missing[:10])
-        if duplicated:
-            msg += f"\nCollected more than once ({len(duplicated)}): " + ", ".join(duplicated[:10])
-        raise RuntimeError(msg)
-
-    print(
-        f" - [{NAMESPACE}] Integration test shards are consistent ({len(full_suite)} tests across {len(all_shards)} shards)"
-    )
+def validate_integration_shards(context: Context, hosted: bool = False) -> None:
+    """Check that every integration test is collected by exactly one shard."""
+    shards = HOSTED_INTEGRATION_TEST_SHARDS if hosted else INTEGRATION_TEST_SHARDS
+    _validate_test_shards(context, INTEGRATION_TEST_DIRECTORY, shards, INTEGRATION_TEST_CATCHALL_SHARD, "--neo4j")
 
 
 @task(optional=["database"])
-def test_functional(context: Context, database: str = INFRAHUB_DATABASE) -> Result | None:
-    """Run backend functional tests."""
+def test_functional(context: Context, database: str = INFRAHUB_DATABASE, shard: str | None = None) -> Result | None:
+    """Run backend functional tests, optionally restricted to a single shard."""
+    targets = (
+        _test_shard_targets(
+            FUNCTIONAL_TEST_DIRECTORY, shard, HOSTED_FUNCTIONAL_TEST_SHARDS, FUNCTIONAL_TEST_CATCHALL_SHARD
+        )
+        if shard
+        else FUNCTIONAL_TEST_DIRECTORY
+    )
     with context.cd(ESCAPED_REPO_PATH):
-        exec_cmd = f"uv run pytest -n {NBR_WORKERS} -v --cov=infrahub {MAIN_DIRECTORY}/tests/functional"
+        exec_cmd = f"uv run pytest -n {NBR_WORKERS} -v --cov=infrahub {targets}"
         if database == "neo4j":
             exec_cmd += " --neo4j"
         print(f"{exec_cmd=}")
         return execute_command(context=context, command=f"{exec_cmd}")
+
+
+@task
+def validate_functional_shards(context: Context) -> None:
+    """Check that every functional test is collected by exactly one hosted shard."""
+    _validate_test_shards(
+        context, FUNCTIONAL_TEST_DIRECTORY, HOSTED_FUNCTIONAL_TEST_SHARDS, FUNCTIONAL_TEST_CATCHALL_SHARD, "--neo4j"
+    )
 
 
 @task(optional=["schema", "stager", "amount", "test", "attrs", "rels", "changes"])

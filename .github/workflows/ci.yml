@@ -342,7 +342,10 @@ jobs:
       # Collection only, so it belongs with the cheap checks rather than on the
       # huge-runner shard it used to delay.
       - name: "Validate component test shards"
-        run: "uv run invoke backend.validate-component-shards"
+        run: uv run invoke backend.validate-component-shards ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
+      - name: Validate hosted functional test shards
+        if: github.repository == 'AlexanderGrooff/infrahub'
+        run: uv run invoke backend.validate-functional-shards
 
   markdown-lint:
     if: |
@@ -616,14 +619,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard:
-          - "graphql"
-          - "core-diff"
-          - "core-schema"
-          - "resource-manager-git"
-          - "other"
-    runs-on:
-      group: huge-runners
+        shard: >-
+          ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
+          && '["graphql","graphql-queries-pools","core-diff","core-schema","core-schema-services",
+          "resource-manager-git","core-regeneration","other"]'
+          || '["graphql","core-diff","core-schema","resource-manager-git","other"]') }}
+    # The personal fork cannot access the upstream organization runner group.
+    runs-on: &huge_runner >-
+      ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
+      && '{"labels":"ubuntu-24.04"}' || '{"group":"huge-runners"}') }}
     timeout-minutes: 45
     env:
       INFRAHUB_DB_TYPE: neo4j
@@ -651,8 +655,20 @@ jobs:
           python-version: ${{ needs.prepare-environment.outputs.PYTHON_VERSION }}
       - name: Install dependencies
         run: "uv sync --all-groups"
+      # A cold image pull in each worker can exhaust the first test's setup budget.
+      - &pull_test_images
+        name: Pull fixture images before starting pytest
+        if: github.repository == 'AlexanderGrooff/infrahub'
+        run: |
+          docker pull testcontainers/ryuk:0.8.1
+          docker pull neo4j:2026.05.0-enterprise
+          docker pull redis:8.4.0
+          docker pull prefecthq/prefect:3.8.6-python3.13
+          docker pull rabbitmq:4.2.1-management
       - name: "Component Tests (${{ matrix.shard }})"
-        run: "uv run invoke backend.test-component --shard ${{ matrix.shard }}"
+        run: >-
+          uv run invoke backend.test-component --shard "${{ matrix.shard }}"
+          ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
       - name: "Coveralls : Component Tests"
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         continue-on-error: true
@@ -682,9 +698,10 @@ jobs:
       matrix:
         # Shard contents live in INTEGRATION_TEST_SHARDS in tasks/backend.py; keep this
         # list in sync with it (the catch-all shard runs everything not named there).
-        shard: [a, b]
-    runs-on:
-      group: "huge-runners"
+        shard: >-
+          ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
+          && '["a","b","git-remote","schema-lifecycle","schema-migrations"]' || '["a","b"]') }}
+    runs-on: *huge_runner
     timeout-minutes: 30
     env:
       INFRAHUB_DB_TYPE: neo4j
@@ -713,9 +730,12 @@ jobs:
         run: "uv sync --all-groups"
       - name: "Validate integration test shards"
         if: matrix.shard == 'b'
-        run: "uv run invoke backend.validate-integration-shards"
+        run: uv run invoke backend.validate-integration-shards ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
+      - *pull_test_images
       - name: "Integration Tests (${{ matrix.shard }})"
-        run: "uv run invoke backend.test-integration --shard ${{ matrix.shard }}"
+        run: >-
+          uv run invoke backend.test-integration --shard "${{ matrix.shard }}"
+          ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
       - name: "Coveralls : Integration Tests"
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         continue-on-error: true
@@ -731,8 +751,12 @@ jobs:
       needs.huge-runner-gate.result == 'success' &&
       needs.files-changed.outputs.backend == 'true'
     needs: ["prepare-environment", "files-changed", "huge-runner-gate"]
-    runs-on:
-      group: "huge-runners"
+    name: ${{ matrix.shard == 'all' && 'backend-tests-functional' || format('backend-tests-functional ({0})', matrix.shard) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub' && '["schema","other"]' || '["all"]') }}
+    runs-on: *huge_runner
     timeout-minutes: 30
     env:
       INFRAHUB_DB_TYPE: neo4j
@@ -759,15 +783,16 @@ jobs:
           python-version: ${{ needs.prepare-environment.outputs.PYTHON_VERSION }}
       - name: Install dependencies
         run: "uv sync --all-groups"
+      - *pull_test_images
       - name: "Functional Tests"
-        run: "uv run invoke backend.test-functional"
+        run: uv run invoke backend.test-functional ${{ matrix.shard != 'all' && format('--shard {0}', matrix.shard) || '' }}
       - name: "Coveralls : Functional Tests"
         uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
         continue-on-error: true
         env:
           COVERALLS_SERVICE_NUMBER: ${{ github.sha }}
         with:
-          flag-name: backend-functional
+          flag-name: ${{ matrix.shard == 'all' && 'backend-functional' || format('backend-functional-{0}', matrix.shard) }}
           parallel: true
 
   backend-docker-integration:
@@ -784,8 +809,7 @@ jobs:
         # this list in sync with _SHARD_MARKERS in
         # backend/tests/integration_docker/conftest.py.
         shard: [a, b]
-    runs-on:
-      group: huge-runners
+    runs-on: *huge_runner
     timeout-minutes: 45
     env:
       INFRAHUB_DB_TYPE: neo4j
@@ -809,7 +833,11 @@ jobs:
         with:
           python-version: ${{ needs.prepare-environment.outputs.PYTHON_VERSION }}
       - name: Install tini
-        run: "apt-get update && apt-get install -y tini"
+        run: &install_tini |
+          apt=(apt-get)
+          if (( EUID != 0 )); then apt=(sudo apt-get); fi
+          "${apt[@]}" update
+          "${apt[@]}" install -y tini
       - name: "Setup git credentials"
         run: "git config --global user.name 'Infrahub' && \
               git config --global user.email 'infrahub@opsmill.com' && \
@@ -817,14 +845,21 @@ jobs:
               git config --global credential.usehttppath true && \
               git config --global credential.helper '/usr/bin/env infrahub-git-credential'"
       - name: "Set environment variables"
-        run: echo INFRAHUB_BUILD_NAME=infrahub-${{ runner.name }}>> $GITHUB_ENV
-      - name: "Set environment variables"
-        run: |
-          RUNNER_NAME=$(echo "${{ runner.name }}" | grep -o 'ghrunner[0-9]\+' | sed 's/ghrunner\([0-9]\+\)/ghrunner_\1/')
-          echo "PYTEST_DEBUG_TEMPROOT=/var/lib/github/${RUNNER_NAME}/_temp" >> $GITHUB_ENV
-          echo INFRAHUB_IMAGE_VER=local-${{ runner.name }}-${{ github.sha }} >> $GITHUB_ENV
-          echo INFRAHUB_TESTING_IMAGE_VER=local-${{ runner.name }}-${{ github.sha }} >> $GITHUB_ENV
-          echo INFRAHUB_TESTING_DOCKER_IMAGE="opsmill/infrahub" >> $GITHUB_ENV
+        env: &runner_identity
+          CI_RUNNER_ID: ${{ github.repository == 'AlexanderGrooff/infrahub' && github.run_id || runner.name }}
+        run: echo "INFRAHUB_BUILD_NAME=infrahub-$CI_RUNNER_ID" >> "$GITHUB_ENV"
+      - name: Set container test environment
+        env: *runner_identity
+        run: &container_test_environment |
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
+            storage_id=$(echo "$CI_RUNNER_ID" | grep -o 'ghrunner[0-9]\+' | sed 's/ghrunner\([0-9]\+\)/ghrunner_\1/')
+            echo "PYTEST_DEBUG_TEMPROOT=/var/lib/github/${storage_id}/_temp" >> "$GITHUB_ENV"
+          fi
+          {
+            echo "INFRAHUB_IMAGE_VER=local-$CI_RUNNER_ID-$GITHUB_SHA"
+            echo "INFRAHUB_TESTING_IMAGE_VER=local-$CI_RUNNER_ID-$GITHUB_SHA"
+            echo "INFRAHUB_TESTING_DOCKER_IMAGE=opsmill/infrahub"
+          } >> "$GITHUB_ENV"
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
@@ -1206,8 +1241,7 @@ jobs:
       !cancelled() &&
       needs.huge-runner-gate.result == 'success' &&
       needs.files-changed.outputs.e2e == 'true'
-    runs-on:
-      group: huge-runners
+    runs-on: *huge_runner
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1239,7 +1273,7 @@ jobs:
       - name: Install Playwright browsers
         run: uv run playwright install --with-deps chromium
       - name: Install tini
-        run: apt-get update && apt-get install -y tini
+        run: *install_tini
       # The testcontainers compose file passes these through to infrahub-server and
       # task-worker; they resolve from the process environment (create_env_file does
       # not write them), so $GITHUB_ENV is all the wiring needed.
@@ -1252,15 +1286,15 @@ jobs:
           echo "INFRAHUB_TRACE_EXPORTER_TYPE=otlp" >> $GITHUB_ENV
           echo "INFRAHUB_TRACE_EXPORTER_ENDPOINT=${{ secrets.TRACING_ENDPOINT }}" >> $GITHUB_ENV
           echo "OTEL_RESOURCE_ATTRIBUTES=github.run_id=${GITHUB_RUN_ID},ci.shard=${{ matrix.shard }}" >> $GITHUB_ENV
-      - name: "Set environment variables"
+      - name: Set container test environment
+        env: *runner_identity
+        run: *container_test_environment
+      - name: Set Playwright container overrides
         run: |
-          RUNNER_NAME=$(echo "${{ runner.name }}" | grep -o 'ghrunner[0-9]\+' | sed 's/ghrunner\([0-9]\+\)/ghrunner_\1/')
-          echo "PYTEST_DEBUG_TEMPROOT=/var/lib/github/${RUNNER_NAME}/_temp" >> $GITHUB_ENV
-          echo INFRAHUB_IMAGE_VER=local-${{ runner.name }}-${{ github.sha }} >> $GITHUB_ENV
-          echo INFRAHUB_TESTING_IMAGE_VER=local-${{ runner.name }}-${{ github.sha }} >> $GITHUB_ENV
-          echo INFRAHUB_TESTING_DOCKER_IMAGE=opsmill/infrahub >> $GITHUB_ENV
-          echo INFRAHUB_TESTING_DOCKER_PULL=false >> $GITHUB_ENV
-          echo NEO4J_DOCKER_IMAGE=neo4j:2026.05.0-enterprise >> $GITHUB_ENV
+          {
+            echo "INFRAHUB_TESTING_DOCKER_PULL=false"
+            echo "NEO4J_DOCKER_IMAGE=neo4j:2026.05.0-enterprise"
+          } >> "$GITHUB_ENV"
       - name: Build no-netlink shim
         run: |
           gcc -shared -fPIC -Wall -Wextra \
@@ -1305,8 +1339,7 @@ jobs:
       needs.huge-runner-gate.result == 'success' &&
       (github.base_ref == 'stable' || github.event.pull_request.stack.base.ref == 'stable') &&
       needs.files-changed.outputs.e2e == 'true'
-    runs-on:
-      group: huge-runners
+    runs-on: *huge_runner
     steps:
       - name: Check out repository code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1330,8 +1363,8 @@ jobs:
         run: echo JOB_NAME="$GITHUB_JOB" >> $GITHUB_ENV
 
       - name: "Set environment variables"
-        run: |
-          echo INFRAHUB_BUILD_NAME=infrahub-${{ runner.name }} >> $GITHUB_ENV
+        env: *runner_identity
+        run: echo "INFRAHUB_BUILD_NAME=infrahub-$CI_RUNNER_ID" >> "$GITHUB_ENV"
       - name: "Clear docker environment"
         run: docker compose -p $INFRAHUB_BUILD_NAME down -v --remove-orphans --rmi local
 
@@ -1394,8 +1427,7 @@ jobs:
       !cancelled() &&
       needs.huge-runner-gate.result == 'success' &&
       needs.files-changed.outputs.backend == 'true'
-    runs-on:
-      group: huge-runners
+    runs-on: *huge_runner
     env:
       INFRAHUB_DB_TYPE: neo4j
     steps:
