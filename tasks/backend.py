@@ -64,6 +64,7 @@ HOSTED_COMPONENT_TEST_SHARDS = {
         path for path in COMPONENT_TEST_SHARDS["core-schema"] if path not in HOSTED_COMPONENT_SCHEMA_SERVICES
     ],
     "core-schema-services": HOSTED_COMPONENT_SCHEMA_SERVICES,
+    "core-regeneration": ["core", "proposed_change"],
 }
 
 

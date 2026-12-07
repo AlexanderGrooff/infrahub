@@ -621,7 +621,8 @@ jobs:
       matrix:
         shard: >-
           ${{ fromJSON(github.repository == 'AlexanderGrooff/infrahub'
-          && '["graphql","graphql-queries-pools","core-diff","core-schema","core-schema-services","resource-manager-git","other"]'
+          && '["graphql","graphql-queries-pools","core-diff","core-schema","core-schema-services",
+          "resource-manager-git","core-regeneration","other"]'
           || '["graphql","core-diff","core-schema","resource-manager-git","other"]') }}
     # The personal fork cannot access the upstream organization runner group.
     runs-on: &huge_runner >-
@@ -654,6 +655,16 @@ jobs:
           python-version: ${{ needs.prepare-environment.outputs.PYTHON_VERSION }}
       - name: Install dependencies
         run: "uv sync --all-groups"
+      # A cold image pull in each worker can exhaust the first test's setup budget.
+      - &pull_test_images
+        name: Pull fixture images before starting pytest
+        if: github.repository == 'AlexanderGrooff/infrahub'
+        run: |
+          docker pull testcontainers/ryuk:0.8.1
+          docker pull neo4j:2026.05.0-enterprise
+          docker pull redis:8.4.0
+          docker pull prefecthq/prefect:3.8.6-python3.13
+          docker pull rabbitmq:4.2.1-management
       - name: "Component Tests (${{ matrix.shard }})"
         run: >-
           uv run invoke backend.test-component --shard "${{ matrix.shard }}"
@@ -720,6 +731,7 @@ jobs:
       - name: "Validate integration test shards"
         if: matrix.shard == 'b'
         run: uv run invoke backend.validate-integration-shards ${{ github.repository == 'AlexanderGrooff/infrahub' && '--hosted' || '' }}
+      - *pull_test_images
       - name: "Integration Tests (${{ matrix.shard }})"
         run: >-
           uv run invoke backend.test-integration --shard "${{ matrix.shard }}"
@@ -771,6 +783,7 @@ jobs:
           python-version: ${{ needs.prepare-environment.outputs.PYTHON_VERSION }}
       - name: Install dependencies
         run: "uv sync --all-groups"
+      - *pull_test_images
       - name: "Functional Tests"
         run: uv run invoke backend.test-functional ${{ matrix.shard != 'all' && format('--shard {0}', matrix.shard) || '' }}
       - name: "Coveralls : Functional Tests"
