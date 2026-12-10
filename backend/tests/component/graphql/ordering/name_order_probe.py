@@ -5,8 +5,10 @@ from statistics import median
 from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from neo4j import READ_ACCESS
 
+from infrahub import config
 from infrahub.core.constants import NULL_VALUE
 from infrahub.core.initialization import create_branch
 from infrahub.core.manager import NodeManager
@@ -16,6 +18,7 @@ from infrahub.core.query.node import NodeGetListQuery
 from infrahub.core.registry import registry
 from infrahub.core.schema import SchemaRoot
 from infrahub.core.timestamp import Timestamp
+from tests.helpers.constants import INFRAHUB_USE_TEST_CONTAINERS
 from tests.helpers.graphql import graphql_query
 from tests.helpers.planner_statistics import refresh_planner_statistics
 
@@ -24,6 +27,9 @@ if TYPE_CHECKING:
     from infrahub.core.query import RenderedQuery
     from infrahub.core.schema.schema_branch import SchemaBranch
     from infrahub.database import InfrahubDatabase
+
+if not INFRAHUB_USE_TEST_CONTAINERS:
+    raise pytest.UsageError("Name-order probe requires disposable Testcontainers")
 
 KIND = "BenchmarkNameSort"
 ROWS = 512
@@ -85,7 +91,9 @@ async def read_db(
     db: InfrahubDatabase, query: RenderedQuery, profile: bool = False
 ) -> tuple[list[str], dict[str, Any] | None, float]:
     started = perf_counter()
-    async with db._driver.session(default_access_mode=READ_ACCESS) as session:
+    async with db._driver.session(
+        database=config.SETTINGS.database.database_name, default_access_mode=READ_ACCESS
+    ) as session:
         result = await session.run(("PROFILE\n" if profile else "") + query.text, query.params)
         ids = [record["n.uuid"] async for record in result]
         summary = await result.consume()
