@@ -189,8 +189,8 @@ async def test_grouped_peer_probe(  # noqa: PLR0913, PLR0914, PLR0915, PLR0917
 
     monkeypatch.setattr(InfrahubDatabase, "execute_query", execute)
 
-    async def denied(_request: Request, error: PermissionDeniedError) -> JSONResponse:
-        return JSONResponse({"errors": [error.message]}, status_code=403)
+    async def denied(_request: Request, error: Exception) -> JSONResponse:
+        return JSONResponse({"errors": [str(error)]}, status_code=403)
 
     app = Starlette(routes=router.routes, exception_handlers={PermissionDeniedError: denied})
     app.state.db = db
