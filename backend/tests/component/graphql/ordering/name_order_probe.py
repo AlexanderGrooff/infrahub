@@ -6,9 +6,7 @@ from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from neo4j import READ_ACCESS
 
-from infrahub import config
 from infrahub.core.constants import NULL_VALUE
 from infrahub.core.initialization import create_branch
 from infrahub.core.manager import NodeManager
@@ -18,6 +16,7 @@ from infrahub.core.query.node import NodeGetListQuery
 from infrahub.core.registry import registry
 from infrahub.core.schema import SchemaRoot
 from infrahub.core.timestamp import Timestamp
+from infrahub.database.validation import verify_graph
 from tests.helpers.constants import INFRAHUB_USE_TEST_CONTAINERS
 from tests.helpers.graphql import graphql_query
 from tests.helpers.planner_statistics import refresh_planner_statistics
@@ -29,7 +28,9 @@ if TYPE_CHECKING:
     from infrahub.database import InfrahubDatabase
 
 if not INFRAHUB_USE_TEST_CONTAINERS:
-    raise pytest.UsageError("Name-order probe requires disposable Testcontainers")
+    raise pytest.UsageError(
+        "Name-order probe requires disposable Testcontainers; set INFRAHUB_USE_TEST_CONTAINERS=true"
+    )
 
 KIND = "BenchmarkNameSort"
 ROWS = 512
@@ -91,9 +92,8 @@ async def read_db(
     db: InfrahubDatabase, query: RenderedQuery, profile: bool = False
 ) -> tuple[list[str], dict[str, Any] | None, float]:
     started = perf_counter()
-    async with db._driver.session(
-        database=config.SETTINGS.database.database_name, default_access_mode=READ_ACCESS
-    ) as session:
+    async with db.start_session(read_only=True) as connection:
+        session = await connection.session()
         result = await session.run(("PROFILE\n" if profile else "") + query.text, query.params)
         ids = [record["n.uuid"] async for record in result]
         summary = await result.consume()
@@ -145,13 +145,14 @@ async def test_name_order_probe(
     await added.new(db=db, name="aa-fork-only")
     await added.save(db=db)
     head = Timestamp()
+    await verify_graph(db=db, kinds=[KIND])
     main_names = names | {renamed: "zz-main"}
     fork_names = names | {renamed: "ab-fork-rename", added.id: "aa-fork-only"}
     del fork_names[deleted]
 
     # Deliberately model a single current-main value per node, with no added index.
     await db.execute_query(
-        query="UNWIND $rows AS row MATCH (n:BenchmarkNameSort {uuid: row.id}) SET n.benchmark_name = row.name",
+        query="UNWIND $rows AS row MATCH (n:Node:BenchmarkNameSort {uuid: row.id}) SET n.benchmark_name = row.name",
         params={"rows": [{"id": uuid, "name": stored_name(name)} for uuid, name in main_names.items()]},
         name="set_fixture_name_projection",
     )
